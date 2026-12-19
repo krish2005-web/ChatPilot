@@ -1,32 +1,41 @@
 
 from redisvl.extensions.cache.llm import SemanticCache
-from redisvl.utils.vectorize import HFTextVectorizer
+from redisvl.utils.vectorize import CustomVectorizer
 from redisvl.query.filter import Tag
 
 from app.core.config import settings
+from app.services.cloudflare_ai import embed_query, embed_texts
 
 
-                    
-vectorizer = HFTextVectorizer(
-    model="sentence-transformers/all-MiniLM-L6-v2"
-)
+semantic_cache = None
 
 
-                          
-semantic_cache = SemanticCache(
-    name="chatpilot_semantic_cache",
-    redis_url=settings.redis_url,
-    vectorizer=vectorizer,
-    distance_threshold=0.2,
-    ttl=1800,
-    filterable_fields=[
-        {"name": "user_id", "type": "tag"},
-        {"name": "document_id", "type": "tag"}
-    ]
-)
+def get_semantic_cache():
+
+    global semantic_cache
+
+    if semantic_cache is None:
+
+        vectorizer = CustomVectorizer(
+            embed=embed_query,
+            embed_many=embed_texts
+        )
+
+        semantic_cache = SemanticCache(
+            name="chatpilot_semantic_cache_v2",
+            redis_url=settings.redis_url,
+            vectorizer=vectorizer,
+            distance_threshold=0.2,
+            ttl=1800,
+            filterable_fields=[
+                {"name": "user_id", "type": "tag"},
+                {"name": "document_id", "type": "tag"}
+            ]
+        )
+
+    return semantic_cache
 
 
-                                 
 def get_semantic_answer(user_id: int, document_id: int, question: str):
 
     filters = (
@@ -34,7 +43,7 @@ def get_semantic_answer(user_id: int, document_id: int, question: str):
         & (Tag("document_id") == str(document_id))
     )
 
-    results = semantic_cache.check(
+    results = get_semantic_cache().check(
         prompt=question,
         filter_expression=filters,
         return_fields=["response"]
@@ -46,7 +55,6 @@ def get_semantic_answer(user_id: int, document_id: int, question: str):
     return None
 
 
-                             
 def save_semantic_answer(
     user_id: int,
     document_id: int,
@@ -54,7 +62,7 @@ def save_semantic_answer(
     answer: str
 ):
 
-    semantic_cache.store(
+    get_semantic_cache().store(
         prompt=question,
         response=answer,
         filters={
@@ -64,7 +72,6 @@ def save_semantic_answer(
     )
 
 
-                                                 
 def delete_semantic_document_cache(user_id: int, document_id: int):
 
     filters = (
@@ -72,7 +79,7 @@ def delete_semantic_document_cache(user_id: int, document_id: int):
         & (Tag("document_id") == str(document_id))
     )
 
-    result = semantic_cache.index.drop_by_filter(
+    result = get_semantic_cache().index.drop_by_filter(
         filter_expression=filters
     )
 

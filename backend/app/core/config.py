@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     groq_api_key: str
     tavily_api_key: str
     redis_url: str
+    cloudflare_account_id:str
+    cloudflare_api_token:str
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7

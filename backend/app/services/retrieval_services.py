@@ -1,13 +1,10 @@
+
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.documents import Document
 from app.models.documents_chunk import DocumentChunk
-from app.services.pdf_services import embedding_model
-
-from sqlalchemy import func
-
-from app.models.documents import Document
-from app.services.pdf_services import embedding_model
+from app.services.cloudflare_ai import embed_query
 
 
 def search_similar_chunks(
@@ -17,7 +14,7 @@ def search_similar_chunks(
     question: str
 ):
 
-    query_embedding = embedding_model.embed_query(question)
+    query_embedding = embed_query(question)
 
     results = (
         db.query(DocumentChunk)
@@ -43,14 +40,21 @@ def search_hybrid_chunks(
     question: str
 ):
 
-    question_embedding = embedding_model.embed_query(question)
+    question_embedding = embed_query(question)
 
-    vector_results = db.query(DocumentChunk).join(Document).filter(
-        Document.id == document_id,
-        Document.user_id == user_id
-    ).order_by(
-        DocumentChunk.embedding.cosine_distance(question_embedding)
-    ).limit(10).all()
+    vector_results = (
+        db.query(DocumentChunk)
+        .join(Document)
+        .filter(
+            Document.id == document_id,
+            Document.user_id == user_id
+        )
+        .order_by(
+            DocumentChunk.embedding.cosine_distance(question_embedding)
+        )
+        .limit(10)
+        .all()
+    )
 
     search_query = func.websearch_to_tsquery("english", question)
 
@@ -59,27 +63,30 @@ def search_hybrid_chunks(
         DocumentChunk.content
     )
 
-    keyword_results = db.query(DocumentChunk).join(Document).filter(
-        Document.id == document_id,
-        Document.user_id == user_id,
-        text_vector.op("@@")(search_query)
-    ).order_by(
-        func.ts_rank_cd(text_vector, search_query).desc()
-    ).limit(10).all()
+    keyword_results = (
+        db.query(DocumentChunk)
+        .join(Document)
+        .filter(
+            Document.id == document_id,
+            Document.user_id == user_id,
+            text_vector.op("@@")(search_query)
+        )
+        .order_by(
+            func.ts_rank_cd(text_vector, search_query).desc()
+        )
+        .limit(10)
+        .all()
+    )
 
     scores = {}
     chunks = {}
 
     for rank, chunk in enumerate(vector_results, start=1):
-
         chunks[chunk.id] = chunk
-
         scores[chunk.id] = scores.get(chunk.id, 0) + 1 / (60 + rank)
 
     for rank, chunk in enumerate(keyword_results, start=1):
-
         chunks[chunk.id] = chunk
-
         scores[chunk.id] = scores.get(chunk.id, 0) + 1 / (60 + rank)
 
     sorted_ids = sorted(

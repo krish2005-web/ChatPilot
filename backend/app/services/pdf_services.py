@@ -1,69 +1,98 @@
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_huggingface import HuggingFaceEmbeddings
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+
+from app.models.documents import Document
 from app.models.documents_chunk import DocumentChunk
+from app.services.cloudflare_ai import embed_query
 
 
-                         
-embedding_model = HuggingFaceEmbeddings(
-    model_name="sentence-transformers/all-MiniLM-L6-v2"
-)
+def search_similar_chunks(
+    db: Session,
+    user_id: int,
+    document_id: int,
+    question: str
+):
 
+    query_embedding = embed_query(question)
 
-                     
-def extract_pdf_text(file_path: str):
-
-    loader = PyPDFLoader(file_path)
-
-    documents = loader.load()
-
-    return documents
-
-
-                           
-def split_pdf_text(documents):
-
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=200
+    results = (
+        db.query(DocumentChunk)
+        .join(Document)
+        .filter(
+            Document.id == document_id,
+            Document.user_id == user_id
+        )
+        .order_by(
+            DocumentChunk.embedding.cosine_distance(query_embedding)
+        )
+        .limit(3)
+        .all()
     )
 
-    chunks = splitter.split_documents(documents)
-
-    return chunks
+    return results
 
 
-                        
-def generate_embeddings(chunks):
+def search_hybrid_chunks(
+    db: Session,
+    user_id: int,
+    document_id: int,
+    question: str
+):
 
-    texts = []
+    question_embedding = embed_query(question)
 
-    for chunk in chunks:
-        texts.append(chunk.page_content)
-
-    embeddings = embedding_model.embed_documents(texts)
-
-    return embeddings
-
-
-                               
-def save_chunks(db: Session, document_id: int, chunks, embeddings):
-
-    if len(chunks) != len(embeddings):
-        raise ValueError("Chunks and embeddings count mismatch")
-
-    for index in range(len(chunks)):
-
-        new_chunk = DocumentChunk(
-            document_id=document_id,
-            chunk_index=index,
-            content=chunks[index].page_content,
-            page_number=chunks[index].metadata.get("page", 0) + 1,
-            embedding=embeddings[index]
+    vector_results = (
+        db.query(DocumentChunk)
+        .join(Document)
+        .filter(
+            Document.id == document_id,
+            Document.user_id == user_id
         )
+        .order_by(
+            DocumentChunk.embedding.cosine_distance(question_embedding)
+        )
+        .limit(10)
+        .all()
+    )
 
-        db.add(new_chunk)
+    search_query = func.websearch_to_tsquery("english", question)
 
-    return len(chunks)
+    text_vector = func.to_tsvector(
+        "english",
+        DocumentChunk.content
+    )
+
+    keyword_results = (
+        db.query(DocumentChunk)
+        .join(Document)
+        .filter(
+            Document.id == document_id,
+            Document.user_id == user_id,
+            text_vector.op("@@")(search_query)
+        )
+        .order_by(
+            func.ts_rank_cd(text_vector, search_query).desc()
+        )
+        .limit(10)
+        .all()
+    )
+
+    scores = {}
+    chunks = {}
+
+    for rank, chunk in enumerate(vector_results, start=1):
+        chunks[chunk.id] = chunk
+        scores[chunk.id] = scores.get(chunk.id, 0) + 1 / (60 + rank)
+
+    for rank, chunk in enumerate(keyword_results, start=1):
+        chunks[chunk.id] = chunk
+        scores[chunk.id] = scores.get(chunk.id, 0) + 1 / (60 + rank)
+
+    sorted_ids = sorted(
+        scores,
+        key=scores.get,
+        reverse=True
+    )
+
+    return [chunks[chunk_id] for chunk_id in sorted_ids[:10]]
