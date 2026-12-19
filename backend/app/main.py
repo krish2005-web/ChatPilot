@@ -61,9 +61,28 @@ def health():
 
 @app.get("/health/db")
 def database_health(db: Session = Depends(get_db)):
-    db.execute(text("SELECT 1"))
-    return {"database": "connected"}
 
+    db.execute(text("SELECT 1"))
+
+    tables = db.execute(text("""
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+        AND table_type = 'BASE TABLE'
+        ORDER BY table_name
+    """)).scalars().all()
+
+    migration = db.execute(text("""
+        SELECT version_num
+        FROM public.alembic_version
+        LIMIT 1
+    """)).scalar_one_or_none()
+
+    return {
+        "database": "connected",
+        "tables": tables,
+        "migration": migration
+    }
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
