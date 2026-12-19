@@ -1,1 +1,1 @@
-window.CHATPILOT_API_BASE_URL = "";
+window.CHATPILOT_API_BASE_URL = "https://chatpilot-l91q.onrender.com";
